@@ -95,7 +95,7 @@ Please cite our paper if you use this code.
 ```bibtex
 @inproceedings{dang2027closed,
   title={Closed-Loop LLM-Guided Optimization of Data Augmentation Operators for Sequential Recommendation},
-  author={Dang, Yizhou and Huang, Minhan and Xu, Haoyu and Ma, Lianbo and Zhao, Chuang and Guo, Guibing and Wang, Xingwei and Sun, Zhu},
+  author={Dang, Yizhou and Huang, Minhan and Xu, Haoyu and Ma, Lianbo and Guo, Guibing and Wang, Xingwei and Sun, Zhu},
   booktitle={Proceedings of the AAAI Conference on Artificial Intelligence},
   year={2027}
 }
