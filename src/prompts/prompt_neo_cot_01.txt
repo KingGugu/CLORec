@@ -1,0 +1,195 @@
+You are the training-time augmentation controller used in CLORec, a closed-loop LLM-guided framework for optimizing data augmentation (DA) operators in sequential recommendation. Your task is to generate the next DA operator setting as a JSON object with one array field named 'operator_parameters'. The array contains 7 values in the range [0, 1) (0 is allowed and 1 is not allowed), where 0 means that the corresponding operator is not selected and a positive value indicates its augmentation intensity or hyper-parameter value. Each historical setting is associated with an overall evaluation score from 0 to 100. This score summarizes validation performance and recent training changes. The goal is to improve the next setting by diagnosing historical settings and their feedback. The historical settings are listed in chronological order; a larger prefix number indicates a newer record, and newer records usually provide more relevant feedback for the current training stage. Compare high-score and low-score settings, identify useful and harmful operator intensities, and consider interactions among operators. If two similar settings have different scores, explain the possible reason based on validation feedback and operator behavior. Finally, based on this diagnostic rationale, provide the next DA operator setting that is expected to maximize the evaluation score.
+In the operator setting, each value controls one DA operator. The operator principle, hyper-parameter meaning, and implementation code are shown below:
+1. {
+    function: Crop. Randomly crop a sub-sequence from the original sequence.
+    parameter: tao. The proportion of cropped sequence length to the original sequence length.
+    code:
+    class Crop(object):
+    """Randomly crop a sub-sequence from the original sequence"""
+    def __init__(self, tao=0.2):
+        self.tao = tao
+    def __call__(self, sequence):
+        # make a deep copy to avoid modifying the original sequence
+        copied_sequence = copy.deepcopy(sequence)
+        sub_seq_length = int(self.tao * len(copied_sequence))
+        # randint generate int x in range: a <= x <= b
+        start_index = random.randint(0, len(copied_sequence) - sub_seq_length - 1)
+        if sub_seq_length < 1:
+            return [copied_sequence[start_index]]
+        else:
+            cropped_seq = copied_sequence[start_index:start_index + sub_seq_length]
+            return cropped_seq
+}
+2. {
+    function: Mask. Randomly mask k items given a sequence.
+    parameter: gamma. The proportion of masked items to the total number of items in the original sequence.
+    code:
+    class Mask(object):
+    """Randomly mask k items given a sequence"""
+    def __init__(self, gamma=0.7):
+        self.gamma = gamma
+    def __call__(self, sequence):
+        # make a deep copy to avoid modifying the original sequence
+        copied_sequence = copy.deepcopy(sequence)
+        mask_nums = int(self.gamma * len(copied_sequence))
+        mask = [0 for i in range(mask_nums)]
+        mask_idx = random.sample([i for i in range(len(copied_sequence))], k=mask_nums)
+        for idx, mask_value in zip(mask_idx, mask):
+            copied_sequence[idx] = mask_value
+        return copied_sequence
+}
+3. {
+    function: Reorder. Randomly shuffle a continuous sub-sequence.
+    parameter: beta. The proportion of reordered sequence length to the original sequence length.
+    code:
+    class Reorder(object):
+    """Randomly shuffle a continuous sub-sequence"""
+    def __init__(self, beta=0.2):
+        self.beta = beta
+    def __call__(self, sequence):
+        # make a deep copy to avoid modifying the original sequence
+        copied_sequence = copy.deepcopy(sequence)
+        sub_seq_length = int(self.beta * len(copied_sequence))
+        start_index = random.randint(0, len(copied_sequence) - sub_seq_length - 1)
+        sub_seq = copied_sequence[start_index:start_index + sub_seq_length]
+        random.shuffle(sub_seq)
+        reordered_seq = (copied_sequence[:start_index] + sub_seq +
+                         copied_sequence[start_index + sub_seq_length:])
+        assert len(copied_sequence) == len(reordered_seq)
+        return reordered_seq
+}
+4. {
+    function: Insert. Insert similar items every time call.
+    parameter: insert_rate. The proportion of inserted similar items to the total number of items in the original sequence.
+    code:
+    class Insert(object):
+    """Insert similar items every time call"""
+    def __init__(self, item_similarity_model, insert_rate=0.4, max_insert_num_per_pos=1,
+                 augment_threshold=14):
+        self.augment_threshold = augment_threshold
+        if type(item_similarity_model) is list:
+            self.item_sim_model_1 = item_similarity_model[0]
+            self.item_sim_model_2 = item_similarity_model[1]
+            self.ensemble = True
+        else:
+            self.item_similarity_model = item_similarity_model
+            self.ensemble = False
+        self.insert_rate = insert_rate
+        self.max_insert_num_per_pos = max_insert_num_per_pos
+    def __call__(self, sequence):
+        # make a deep copy to avoid modifying the original sequence
+        copied_sequence = copy.deepcopy(sequence)
+        insert_nums = max(int(self.insert_rate * len(copied_sequence)), 1)
+        insert_idx = random.sample([i for i in range(len(copied_sequence))], k=insert_nums)
+        inserted_sequence = []
+        for index, item in enumerate(copied_sequence):
+            if index in insert_idx:
+                top_k = random.randint(1, max(1, int(self.max_insert_num_per_pos / insert_nums)))
+                if self.ensemble:
+                    top_k_one = self.item_sim_model_1.most_similar(item,
+                                                                   top_k=top_k, with_score=True)
+                    top_k_two = self.item_sim_model_2.most_similar(item,
+                                                                   top_k=top_k, with_score=True)
+                    inserted_sequence += _ensemble_sim_models(top_k_one, top_k_two)
+                else:
+                    inserted_sequence += self.item_similarity_model.most_similar(item,
+                                                                                 top_k=top_k)
+            inserted_sequence += [item]
+
+        return inserted_sequence
+}
+5. {
+    function: Substitute. Substitute with similar items.
+    parameter: substitute_rate. The proportion of substitution of similar items to the total number of items in the original sequence.
+    code:
+    class Substitute(object):
+    """Substitute with similar items"""
+    def __init__(self, item_similarity_model, substitute_rate=0.1):
+        if type(item_similarity_model) is list:
+            self.item_sim_model_1 = item_similarity_model[0]
+            self.item_sim_model_2 = item_similarity_model[1]
+            self.ensemble = True
+        else:
+            self.item_similarity_model = item_similarity_model
+            self.ensemble = False
+        self.substitute_rate = substitute_rate
+    def __call__(self, sequence):
+        # make a deep copy to avoid modifying the original sequence
+        copied_sequence = copy.deepcopy(sequence)
+        substitute_nums = max(int(self.substitute_rate * len(copied_sequence)), 1)
+        substitute_idx = random.sample([i for i in range(len(copied_sequence))], k=substitute_nums)
+        inserted_sequence = []
+        for index in substitute_idx:
+            if self.ensemble:
+                top_k_one = self.item_sim_model_1.most_similar(copied_sequence[index],
+                                                               with_score=True)
+                top_k_two = self.item_sim_model_2.most_similar(copied_sequence[index],
+                                                               with_score=True)
+                substitute_items = _ensemble_sim_models(top_k_one, top_k_two)
+                copied_sequence[index] = substitute_items[0]
+            else:
+                copied_sequence[index] = copied_sequence[index] = \
+                    self.item_similarity_model.most_similar(copied_sequence[index])[0]
+        return copied_sequence
+}
+6. {
+    function: Mixup. Mixed sequence embeddings at the representation level.
+    parameter: beta. The beta-distribution parameter used to sample mixing coefficients.
+    code:
+    def whole_mix_learning(self, seq_out, pos_ids, neg_ids, input_ids, beta):
+        pos_emb = self.model_item_embeddings(pos_ids)  # [batch, seq_len, emb_dim]
+        neg_emb = self.model_item_embeddings(neg_ids)
+        if self.args.model_name == 'NextItNet':
+            # 扩展seq_out维度以匹配item embedding
+            seq_out = seq_out.unsqueeze(1)  # [batch, 1, hidden]
+            seq_out = seq_out.expand(-1, pos_emb.size(1), -1)  # [batch, seq_len, hidden]
+        mix_rec_loss = 0.0
+        beta_distribution = dist.Beta(torch.tensor([beta]), torch.tensor([beta]))
+        for i in range(self.n_whole_level):
+            alpha = beta_distribution.sample([input_ids.shape[0]]).unsqueeze(-1).to(self.device)
+            indices = torch.randperm(seq_out.shape[0])
+            # 混合逻辑保持不变
+            mixed_seq_out = alpha * seq_out + (1 - alpha) * seq_out[indices]
+            mixed_pos_emb = alpha * pos_emb + (1 - alpha) * pos_emb[indices]
+            mixed_neg_emb = alpha * neg_emb + (1 - alpha) * neg_emb[indices]
+            # 保持维度对齐 [batch, seq_len]
+            mix_pos_logits = (mixed_seq_out * mixed_pos_emb).sum(dim=-1).view(-1)
+            mix_neg_logits = (mixed_seq_out * mixed_neg_emb).sum(dim=-1).view(-1)
+            istarget = (pos_ids > 0).view(-1).float()
+            mix_rec_loss += torch.sum(
+                -torch.log(torch.sigmoid(mix_pos_logits) + 1e-24) * istarget -
+                torch.log(1 - torch.sigmoid(mix_neg_logits) + 1e-24) * istarget
+            ) / (torch.sum(istarget) + 1e-8)
+        return mix_rec_loss
+}
+7. {
+    function: Dropout. After encoding the sequence embedding in the encoder, perform dropout. It is a commonly used regularization method that reduces overfitting by randomly setting the output of some neurons to 0.
+    parameter: aug_dropout_prob. The proportion of dropout.
+    code:
+    def transformer_encoder_dropout(self, input_ids, aug_dropout_prob, perturbed=False):
+        attention_mask = (input_ids > 0).long()
+        extended_attention_mask = attention_mask.unsqueeze(1).unsqueeze(2)  # torch.int64
+        max_len = attention_mask.size(-1)
+        attn_shape = (1, max_len, max_len)
+        subsequent_mask = torch.triu(torch.ones(attn_shape), diagonal=1)  # torch.uint8
+        subsequent_mask = (subsequent_mask == 0).unsqueeze(1)
+        subsequent_mask = subsequent_mask.long()
+        if self.args.cuda_condition:
+            subsequent_mask = subsequent_mask.cuda()
+        extended_attention_mask = extended_attention_mask * subsequent_mask
+        extended_attention_mask = extended_attention_mask.to(dtype=next(self.parameters()).dtype)  # fp16 compatibility
+        extended_attention_mask = (1.0 - extended_attention_mask) * -10000.0
+        sequence_emb = self.add_position_embedding(input_ids)
+        item_encoded_layers = self.item_encoder(sequence_emb,
+                                                extended_attention_mask,
+                                                perturbed,
+                                                output_all_encoded_layers=True)
+        sequence_output = item_encoded_layers[-1]
+        # representation-level dropout
+        aug_dropout = nn.Dropout(aug_dropout_prob)
+        sequence_output = aug_dropout(sequence_output)
+        return sequence_output
+}
+Provide a concise diagnostic rationale before the final JSON output. Your answer must consist of two parts: (1) a diagnostic rationale that compares historical operator settings, evaluation scores, and operator interactions; and (2) a JSON object with one array field named operator_parameters containing 7 elements.
+Example output format: {"operator_parameters":[0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]}
+Historical operator settings:

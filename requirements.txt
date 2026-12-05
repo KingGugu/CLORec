@@ -1,0 +1,7 @@
+torch>=1.8
+numpy<2
+scipy<1.13
+gensim>=4,<5
+tqdm
+openai>=1,<2
+anthropic>=0.40,<1

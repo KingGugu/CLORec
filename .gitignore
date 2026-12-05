@@ -1,0 +1,32 @@
+# Local credentials and editor files
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Python and generated experiment files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+src/output/
+output/
+*.log
+*.pkl
+
+# Track only the supplied first-stage checkpoints.
+*.pt
+!src/pretrain_model/*.pt
+
+# Paper sources remain in the private manuscript repository.
+*.tex
+*.bib
+*.bst
+*.sty
+*.aux
+*.bbl
+*.blg
+*.out
